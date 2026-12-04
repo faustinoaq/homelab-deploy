@@ -236,23 +236,34 @@ def find_route(cfg, host):
 def alias_reaches(record, target):
     """True when `record` is a proxied CNAME to another name (one hop) whose own record is a proxied CNAME to
     `target`. Read-only; any lookup failure (other account, no access) answers False, so the usual error stays."""
-    alias = str(record.get("content") or "").rstrip(".").lower()
+    if not isinstance(record, dict) or not isinstance(record.get("content"), str):
+        return False
+    alias = record["content"].rstrip(".").lower()
     if record.get("type") != "CNAME" or record.get("proxied") is not True or not alias or alias == target:
         return False
     labels = alias.split(".")
     try:
         for i in range(len(labels) - 1):
             zones = cf("zones", "list", "--name", ".".join(labels[i:])) or []
+            if not isinstance(zones, list):
+                return False
             if zones:
                 break
         else:
             return False
-        if len(zones) != 1:
+        # exactly one zone, shaped as expected; anything else (str, dict, odd items) keeps the usual error
+        if len(zones) != 1 or not isinstance(zones[0], dict):
             return False
-        found = cf("dns", "records", "list", "-z", zones[0]["id"], "--name", alias) or []
-    except (HLError, KeyError, TypeError):
+        zone_id = zones[0].get("id")
+        if not isinstance(zone_id, str) or not zone_id:
+            return False
+        found = cf("dns", "records", "list", "-z", zone_id, "--name", alias) or []
+        if not isinstance(found, list):
+            return False
+        return any(isinstance(r, dict) and r.get("type") == "CNAME" and r.get("content") == target
+                   and r.get("proxied") is True for r in found)
+    except (HLError, KeyError, TypeError, AttributeError, ValueError):
         return False
-    return any(r.get("type") == "CNAME" and r.get("content") == target and r.get("proxied") is True for r in found)
 
 
 def ensure_dns(cfg, host, tid, force=False):
