@@ -233,6 +233,28 @@ def find_route(cfg, host):
     return None, None
 
 
+def alias_reaches(record, target):
+    """True when `record` is a proxied CNAME to another name (one hop) whose own record is a proxied CNAME to
+    `target`. Read-only; any lookup failure (other account, no access) answers False, so the usual error stays."""
+    alias = str(record.get("content") or "").rstrip(".").lower()
+    if record.get("type") != "CNAME" or record.get("proxied") is not True or not alias or alias == target:
+        return False
+    labels = alias.split(".")
+    try:
+        for i in range(len(labels) - 1):
+            zones = cf("zones", "list", "--name", ".".join(labels[i:])) or []
+            if zones:
+                break
+        else:
+            return False
+        if len(zones) != 1:
+            return False
+        found = cf("dns", "records", "list", "-z", zones[0]["id"], "--name", alias) or []
+    except (HLError, KeyError, TypeError):
+        return False
+    return any(r.get("type") == "CNAME" and r.get("content") == target and r.get("proxied") is True for r in found)
+
+
 def ensure_dns(cfg, host, tid, force=False):
     """Proxied CNAME host -> <tid>.cfargotunnel.com. Repointing from another target needs force."""
     zone_id = cfg["cloudflare"]["zone_id"]
@@ -241,6 +263,8 @@ def ensure_dns(cfg, host, tid, force=False):
     for r in records:
         if r["type"] == "CNAME" and r["content"] == target:
             return "exists"
+    if not force and len(records) == 1 and alias_reaches(records[0], target):
+        return "exists-via-alias"       # e.g. a proxied CNAME to another proxied name on this same tunnel: keep it
     if records and not force:
         r = records[0]
         raise HLError(f"DNS {host} already exists as {r['type']} -> {r['content']} (use --force to repoint)")
